@@ -19,8 +19,8 @@ const Navigation: React.FC<NavigationProps> = ({ currentPage, onPageChange }) =>
     { id: 'home', label: 'Home', icon: Home },
     ...( (!user || user?.role === 'farmer' || user?.role === 'admin') ? [{ id: 'dashboard', label: 'Dashboard', icon: BarChart3 }] : []),
     ...( (!user || user?.role === 'farmer' || user?.role === 'admin') ? [{ id: 'inventory', label: 'Inventory', icon: Package }] : []),
-    ...( (!user || user?.role === 'customer' || user?.role === 'admin') ? [{ id: 'marketplace', label: 'Marketplace', icon: ShoppingBag }] : []),
-    ...( (!user || user?.role === 'customer' || user?.role === 'admin') ? [{ id: 'cart', label: 'Cart', icon: ShoppingCart }] : []),
+    { id: 'marketplace', label: 'Marketplace', icon: ShoppingBag },
+    { id: 'cart', label: 'Cart', icon: ShoppingCart },
     { id: 'contact', label: 'Contact', icon: Phone },
   ];
 

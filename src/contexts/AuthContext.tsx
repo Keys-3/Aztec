@@ -1,16 +1,17 @@
 import React, { createContext, useContext, useEffect, useState } from 'react';
-import { auth, db, User, AuthState } from '../lib/firebase';
+import { auth, db, User, AuthState, updateUserProfile } from '../lib/firebase';
 import { 
   createUserWithEmailAndPassword, 
   signInWithEmailAndPassword, 
   signOut as firebaseSignOut,
-  onAuthStateChanged
+  onAuthStateChanged,
+  User as FirebaseUser
 } from 'firebase/auth';
 import { doc, getDoc, setDoc } from 'firebase/firestore';
 
 interface AuthContextType extends AuthState {
-  signUp: (email: string, password: string, username: string, contact: string, role: 'customer' | 'farmer' | 'admin', rememberMe?: boolean) => Promise<{ error: any }>;
-  signIn: (email: string, password: string, rememberMe?: boolean) => Promise<{ error: any }>;
+  signUp: (email: string, password: string, username: string, contact: string, role: 'customer' | 'farmer' | 'admin', rememberMe?: boolean) => Promise<{ error: any; user?: User | null }>;
+  signIn: (email: string, password: string, rememberMe?: boolean) => Promise<{ error: any; user?: User | null }>;
   signOut: () => Promise<void>;
   refreshSession: () => Promise<void>;
   updateProfile: (updates: Partial<User>) => Promise<{ error: any }>;
@@ -30,17 +31,20 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [user, setUser] = useState<User | null>(null);
   const [loading, setLoading] = useState(true);
 
+  const normalizeRole = (role?: string): 'customer' | 'farmer' | 'admin' => {
+    const lower = (role || '').toLowerCase();
+    if (lower === 'admin' || lower === 'farmer' || lower === 'customer') {
+      return lower;
+    }
+    return 'customer';
+  };
+
   // Initialize authentication state
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
       if (firebaseUser) {
-        // Fetch user profile from Firestore
-        const userProfile = await fetchUserProfile(firebaseUser.uid);
-        if (userProfile) {
-          setUser(userProfile);
-        } else {
-            setUser(null);
-        }
+        const userProfile = await fetchOrCreateUserProfile(firebaseUser);
+        setUser(userProfile);
       } else {
         setUser(null);
       }
@@ -56,13 +60,39 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const docSnap = await getDoc(docRef);
 
       if (docSnap.exists()) {
-        return { id: docSnap.id, ...docSnap.data() } as User;
+        const data = docSnap.data();
+        return {
+          id: docSnap.id,
+          ...data,
+          role: normalizeRole(data.role)
+        } as User;
       }
       return null;
     } catch (error) {
       console.error('Error fetching user profile:', error);
       return null;
     }
+  };
+
+  const fetchOrCreateUserProfile = async (firebaseUser: FirebaseUser): Promise<User> => {
+    const existing = await fetchUserProfile(firebaseUser.uid);
+    if (existing) return existing;
+
+    const fallbackProfile: User = {
+      id: firebaseUser.uid,
+      email: firebaseUser.email || '',
+      username: firebaseUser.displayName || (firebaseUser.email ? firebaseUser.email.split('@')[0] : 'User'),
+      contact: firebaseUser.phoneNumber || '',
+      role: 'customer',
+      created_at: new Date().toISOString()
+    };
+
+    try {
+      await setDoc(doc(db, 'user_profiles', firebaseUser.uid), fallbackProfile, { merge: true });
+    } catch (err) {
+      console.warn('Could not persist fallback user profile:', err);
+    }
+    return fallbackProfile;
   };
 
   const signUp = async (email: string, password: string, username: string, contact: string, role: 'customer' | 'farmer' | 'admin', rememberMe = false) => {
@@ -78,18 +108,19 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         email,
         username,
         contact,
-        role,
+        role: normalizeRole(role),
         created_at: new Date().toISOString()
       };
 
       await setDoc(doc(db, 'user_profiles', firebaseUser.uid), userProfile);
+      localStorage.setItem('aztec-remember-me', rememberMe ? 'true' : 'false');
       
       setUser(userProfile);
       
-      return { error: null };
+      return { error: null, user: userProfile };
     } catch (error) {
       console.error('Signup error:', error);
-      return { error };
+      return { error, user: null };
     } finally {
       setLoading(false);
     }
@@ -101,18 +132,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const userCredential = await signInWithEmailAndPassword(auth, email, password);
       const firebaseUser = userCredential.user;
       
-      const userProfile = await fetchUserProfile(firebaseUser.uid);
-      if (userProfile) {
-        setUser(userProfile);
-      } else {
-        await firebaseSignOut(auth);
-        return { error: { message: 'User profile not found' } };
-      }
+      const userProfile = await fetchOrCreateUserProfile(firebaseUser);
+      localStorage.setItem('aztec-remember-me', rememberMe ? 'true' : 'false');
+      setUser(userProfile);
 
-      return { error: null };
+      return { error: null, user: userProfile };
     } catch (error) {
       console.error('SignIn error:', error);
-      return { error };
+      return { error, user: null };
     } finally {
       setLoading(false);
     }
@@ -149,11 +176,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (!user) return { error: 'Not authenticated' };
     try {
       setLoading(true);
-      // Import updateUserProfile from firebase dynamically or add it to imports
-      // wait, updateUserProfile is not imported here yet. 
-      // I'll just do it via firebase.ts import at top
-      
-      const { updateUserProfile } = await import('../lib/firebase');
       const success = await updateUserProfile(user.id, updates);
       
       if (success) {

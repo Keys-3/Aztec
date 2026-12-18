@@ -1,23 +1,25 @@
 import React, { useState, useEffect } from 'react';
-import { Minus, Plus, Trash2, ShoppingBag, ShoppingCart, CreditCard, MapPin, Package, ClipboardList } from 'lucide-react';
+import { Minus, Plus, Trash2, ShoppingBag, ShoppingCart, CreditCard, MapPin, ClipboardList } from 'lucide-react';
 import { useCart } from '../contexts/CartContext';
 import { useAuth } from '../contexts/AuthContext';
-import { db, processOrderQuantities } from '../lib/firebase';
+import { db, processOrderQuantities, getAllShopListings } from '../lib/firebase';
 import { collection, addDoc } from 'firebase/firestore';
 
 import OrderHistory from './OrderHistory';
+import LoginPromptModal from './LoginPromptModal';
 
 interface CartPageProps {
   onNavigate?: (page: string) => void;
 }
 
 const CartPage: React.FC<CartPageProps> = ({ onNavigate }) => {
-  const { items, total, updateQuantity, removeFromCart, clearCart } = useCart();
+  const { items, total, updateQuantity, removeFromCart, clearCart, syncCartWithListings } = useCart();
   const { user } = useAuth();
   const [currentView, setCurrentView] = useState<'cart' | 'history'>('cart');
   const [isCheckingOut, setIsCheckingOut] = useState(false);
   const [orderPlaced, setOrderPlaced] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [loginPromptAction, setLoginPromptAction] = useState<string | null>(null);
   const [shippingDetails, setShippingDetails] = useState({
     full_name: '',
     phone: '',
@@ -28,6 +30,14 @@ const CartPage: React.FC<CartPageProps> = ({ onNavigate }) => {
     postal_code: '',
     country: 'India'
   });
+
+  useEffect(() => {
+    if (user && items.length > 0) {
+      getAllShopListings()
+        .then(listings => syncCartWithListings(listings))
+        .catch(err => console.warn('Could not sync cart prices:', err));
+    }
+  }, [user]);
 
   useEffect(() => {
     if (user) {
@@ -46,6 +56,10 @@ const CartPage: React.FC<CartPageProps> = ({ onNavigate }) => {
   }, [user]);
 
   const handleQuantityChange = (productId: string, newQuantity: number) => {
+    if (!user) {
+      setLoginPromptAction('update cart quantities');
+      return;
+    }
     if (newQuantity <= 0) {
       removeFromCart(productId);
     } else {
@@ -55,7 +69,7 @@ const CartPage: React.FC<CartPageProps> = ({ onNavigate }) => {
 
   const handleCheckout = async () => {
     if (!user) {
-      if (onNavigate) onNavigate('login');
+      setLoginPromptAction('place your order');
       return;
     }
 
@@ -107,7 +121,8 @@ const CartPage: React.FC<CartPageProps> = ({ onNavigate }) => {
       // Process quantity reductions
       await processOrderQuantities(items.map(item => ({
         product_id: item.product.id,
-        quantity: item.quantity
+        quantity: item.quantity,
+        listing_id: item.product.listing_id,
       })));
 
       // Clear cart and show success
@@ -202,7 +217,11 @@ const CartPage: React.FC<CartPageProps> = ({ onNavigate }) => {
 
         {/* History View */}
         {currentView === 'history' && (
-           <OrderHistory isModal={false} isOpen={true} />
+          <OrderHistory
+            isModal={false}
+            isOpen={true}
+            onSignIn={() => onNavigate?.('login')}
+          />
         )}
 
         {/* Cart View */}
@@ -212,7 +231,29 @@ const CartPage: React.FC<CartPageProps> = ({ onNavigate }) => {
               <div className="bg-white backdrop-blur-sm rounded-2xl shadow-2xl p-12 text-center border border-gray-200">
                 <ShoppingBag className="h-20 w-20 text-gray-600 mx-auto mb-6" />
                 <h2 className="text-2xl font-bold text-gray-900 mb-4">Your cart is empty</h2>
-                <p className="text-gray-600 mb-8">Add some fresh produce to get started!</p>
+                <p className="text-gray-600 mb-8">
+                  {user
+                    ? 'Add some fresh produce to get started!'
+                    : 'Browse the marketplace and sign in whenever you are ready to add items or place an order.'}
+                </p>
+                <div className="flex flex-col sm:flex-row items-center justify-center gap-4">
+                  {onNavigate && (
+                    <button
+                      onClick={() => onNavigate('marketplace')}
+                      className="bg-emerald-600 text-white px-6 py-3 rounded-lg hover:bg-emerald-700 transition-colors font-medium"
+                    >
+                      Browse Marketplace
+                    </button>
+                  )}
+                  {!user && onNavigate && (
+                    <button
+                      onClick={() => setLoginPromptAction('add items and checkout')}
+                      className="bg-white text-emerald-600 border border-emerald-600 px-6 py-3 rounded-lg hover:bg-emerald-50 transition-colors font-medium"
+                    >
+                      Sign In
+                    </button>
+                  )}
+                </div>
               </div>
             ) : (
               <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
@@ -248,7 +289,8 @@ const CartPage: React.FC<CartPageProps> = ({ onNavigate }) => {
                             <span className="text-gray-900 font-medium w-8 text-center">{item.quantity}</span>
                             <button
                               onClick={() => handleQuantityChange(item.product.id, item.quantity + 1)}
-                              className="w-8 h-8 bg-emerald-100 hover:bg-emerald-200 rounded-full flex items-center justify-center transition-colors"
+                              disabled={item.product.stock > 0 && item.quantity >= item.product.stock}
+                              className="w-8 h-8 bg-emerald-100 hover:bg-emerald-200 disabled:opacity-40 rounded-full flex items-center justify-center transition-colors"
                             >
                               <Plus className="h-4 w-4 text-emerald-700" />
                             </button>
@@ -427,6 +469,15 @@ const CartPage: React.FC<CartPageProps> = ({ onNavigate }) => {
         )}
         
 
+        <LoginPromptModal
+          isOpen={!!loginPromptAction}
+          onClose={() => setLoginPromptAction(null)}
+          onLogin={() => {
+            setLoginPromptAction(null);
+            onNavigate?.('login');
+          }}
+          actionDescription={loginPromptAction || undefined}
+        />
       </div>
     </div>
   );

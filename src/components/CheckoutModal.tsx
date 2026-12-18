@@ -1,20 +1,29 @@
 import React, { useState, useEffect } from 'react';
-import { X, CreditCard, MapPin, Package } from 'lucide-react';
+import { X, CreditCard, MapPin, Package, Plus, Minus } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
-import { db, processOrderQuantities } from '../lib/firebase';
+import { db, processOrderQuantities, Product } from '../lib/firebase';
 import { collection, addDoc } from 'firebase/firestore';
+
 interface CheckoutModalProps {
   isOpen: boolean;
   onClose: () => void;
-  product: any | null;
+  product: Product | null;
+  initialQuantity?: number;
+  onOrderSuccess?: () => void;
 }
 
-const CheckoutModal: React.FC<CheckoutModalProps> = ({ isOpen, onClose, product }) => {
+const CheckoutModal: React.FC<CheckoutModalProps> = ({
+  isOpen,
+  onClose,
+  product,
+  initialQuantity = 1,
+  onOrderSuccess,
+}) => {
   const { user } = useAuth();
   const [isCheckingOut, setIsCheckingOut] = useState(false);
   const [orderPlaced, setOrderPlaced] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [quantity, setQuantity] = useState<number | ''>(1);
+  const [quantity, setQuantity] = useState<number | ''>(initialQuantity);
   const [shippingDetails, setShippingDetails] = useState({
     full_name: '',
     phone: '',
@@ -25,6 +34,16 @@ const CheckoutModal: React.FC<CheckoutModalProps> = ({ isOpen, onClose, product 
     postal_code: '',
     country: 'India'
   });
+
+  useEffect(() => {
+    if (isOpen && product) {
+      const maxStock = product.stock > 0 ? product.stock : undefined;
+      const clampedInit = maxStock ? Math.min(Math.max(1, initialQuantity), maxStock) : Math.max(1, initialQuantity);
+      setQuantity(clampedInit);
+      setError(null);
+      setOrderPlaced(false);
+    }
+  }, [isOpen, product?.id, initialQuantity]);
 
   useEffect(() => {
     if (user) {
@@ -44,13 +63,43 @@ const CheckoutModal: React.FC<CheckoutModalProps> = ({ isOpen, onClose, product 
 
   if (!isOpen || !product) return null;
 
-  const total = product.price * (quantity === '' ? 1 : quantity);
+  const maxStock = product.stock > 0 ? product.stock : undefined;
+  const unitPrice = Number(product.price) || 0;
+  const effectiveQty = typeof quantity === 'number' && quantity > 0 ? quantity : 0;
+  const total = unitPrice * effectiveQty;
   const grandTotal = total + 50; // Including delivery charges
+
+  const handleStepQuantity = (delta: number) => {
+    const base = effectiveQty || 1;
+    let next = Math.max(1, base + delta);
+    if (maxStock) {
+      next = Math.min(next, maxStock);
+    }
+    setQuantity(next);
+  };
+
+  const handleInputChange = (raw: string) => {
+    if (raw === '') {
+      setQuantity('');
+      return;
+    }
+    const parsed = parseInt(raw, 10);
+    if (Number.isNaN(parsed)) return;
+    let next = Math.max(1, parsed);
+    if (maxStock) {
+      next = Math.min(next, maxStock);
+    }
+    setQuantity(next);
+  };
 
   const handleCheckout = async () => {
     if (!user) return;
-    if (quantity === '' || quantity <= 0) {
+    if (typeof quantity !== 'number' || quantity <= 0) {
       setError('Please enter a valid quantity');
+      return;
+    }
+    if (maxStock && quantity > maxStock) {
+      setError(`Only ${maxStock} units available`);
       return;
     }
 
@@ -67,8 +116,8 @@ const CheckoutModal: React.FC<CheckoutModalProps> = ({ isOpen, onClose, product 
     setIsCheckingOut(true);
 
     try {
-      let paymentStatus = 'pending';
-      let razorpayPaymentId = null;
+      const paymentStatus = 'pending';
+      const razorpayPaymentId = null;
 
       // Create order
       const orderRef = await addDoc(collection(db, 'orders'), {
@@ -87,18 +136,20 @@ const CheckoutModal: React.FC<CheckoutModalProps> = ({ isOpen, onClose, product 
       await addDoc(collection(db, 'order_items'), {
         order_id: orderRef.id,
         product_id: product.id,
-        quantity: quantity === '' ? 1 : quantity,
-        price: product.price,
+        quantity,
+        price: unitPrice,
         created_at: new Date().toISOString()
       });
 
       // Process quantity reductions
       await processOrderQuantities([{
         product_id: product.id,
-        quantity: quantity === '' ? 1 : quantity
+        quantity,
+        listing_id: product.listing_id,
       }]);
 
       setOrderPlaced(true);
+      onOrderSuccess?.();
     } catch (err: any) {
       console.error('Error placing order:', err);
       if (err.message === 'Payment cancelled') {
@@ -113,6 +164,7 @@ const CheckoutModal: React.FC<CheckoutModalProps> = ({ isOpen, onClose, product 
 
   const resetAndClose = () => {
     setOrderPlaced(false);
+    setError(null);
     setQuantity(1);
     onClose();
   };
@@ -126,7 +178,7 @@ const CheckoutModal: React.FC<CheckoutModalProps> = ({ isOpen, onClose, product 
           </div>
           <h2 className="text-3xl font-bold text-gray-900 mb-4">Order Placed!</h2>
           <p className="text-gray-600 mb-8">
-            Your direct purchase of {quantity}x {product.name} was successful.
+            Your direct purchase of {effectiveQty}x {product.name} (₹{grandTotal.toFixed(2)}) was successful.
           </p>
           <button
             onClick={resetAndClose}
@@ -148,7 +200,7 @@ const CheckoutModal: React.FC<CheckoutModalProps> = ({ isOpen, onClose, product 
             <CreditCard className="h-6 w-6 mr-2 text-emerald-600" />
             Direct Checkout
           </h2>
-          <button onClick={onClose} className="text-gray-400 hover:text-gray-600 transition-colors">
+          <button onClick={resetAndClose} className="text-gray-400 hover:text-gray-600 transition-colors">
             <X className="h-6 w-6" />
           </button>
         </div>
@@ -160,18 +212,47 @@ const CheckoutModal: React.FC<CheckoutModalProps> = ({ isOpen, onClose, product 
             <div className="bg-gray-50 rounded-xl p-4 border border-gray-200 flex items-start space-x-4 mb-6">
               <img src={product.image_url} alt={product.name} className="w-20 h-20 object-cover rounded-lg" />
               <div className="flex-1">
-                <h4 className="font-semibold text-gray-900">{product.name}</h4>
-                <p className="text-sm text-gray-600">₹{product.price} / unit</p>
+                <div className="flex items-start justify-between">
+                  <div>
+                    <h4 className="font-semibold text-gray-900">{product.name}</h4>
+                    <p className="text-sm text-gray-600">₹{unitPrice.toFixed(2)} / unit</p>
+                    {maxStock !== undefined && (
+                      <p className="text-xs text-gray-500 mt-0.5">{maxStock} available</p>
+                    )}
+                  </div>
+                  <div className="text-right">
+                    <span className="text-lg font-bold text-emerald-600">₹{total.toFixed(2)}</span>
+                  </div>
+                </div>
                 
-                <div className="flex items-center space-x-3 mt-3">
-                  <span className="text-sm text-gray-700 font-medium">Quantity:</span>
+                <div className="flex items-center space-x-2 mt-3">
+                  <span className="text-sm text-gray-700 font-medium mr-1">Quantity:</span>
+                  <button
+                    type="button"
+                    onClick={() => handleStepQuantity(-1)}
+                    disabled={effectiveQty <= 1}
+                    className="w-8 h-8 bg-gray-200 hover:bg-gray-300 disabled:opacity-40 rounded-full flex items-center justify-center transition-colors"
+                    aria-label="Decrease quantity"
+                  >
+                    <Minus className="h-4 w-4 text-gray-900" />
+                  </button>
                   <input 
                     type="number" 
                     min="1" 
+                    max={maxStock}
                     value={quantity} 
-                    onChange={(e) => setQuantity(e.target.value === '' ? '' : Math.max(1, parseInt(e.target.value)))}
-                    className="w-20 px-2 py-1 border border-gray-300 rounded text-center"
+                    onChange={(e) => handleInputChange(e.target.value)}
+                    className="w-16 px-2 py-1 border border-gray-300 rounded text-center bg-white"
                   />
+                  <button
+                    type="button"
+                    onClick={() => handleStepQuantity(1)}
+                    disabled={maxStock !== undefined && effectiveQty >= maxStock}
+                    className="w-8 h-8 bg-emerald-100 hover:bg-emerald-200 disabled:opacity-40 rounded-full flex items-center justify-center transition-colors"
+                    aria-label="Increase quantity"
+                  >
+                    <Plus className="h-4 w-4 text-emerald-700" />
+                  </button>
                 </div>
               </div>
             </div>
@@ -179,7 +260,7 @@ const CheckoutModal: React.FC<CheckoutModalProps> = ({ isOpen, onClose, product 
             <h3 className="text-xl font-bold text-gray-900 mb-4">Summary</h3>
             <div className="space-y-3 bg-gray-50 rounded-xl p-4 border border-gray-200">
               <div className="flex justify-between text-gray-700">
-                <span>Subtotal ({quantity} items)</span>
+                <span>Subtotal ({effectiveQty} {effectiveQty === 1 ? 'item' : 'items'})</span>
                 <span>₹{total.toFixed(2)}</span>
               </div>
               <div className="flex justify-between text-gray-700">
@@ -275,7 +356,6 @@ const CheckoutModal: React.FC<CheckoutModalProps> = ({ isOpen, onClose, product 
               </div>
             </div>
 
-
             {error && (
               <div className="mt-6 p-4 bg-red-50 border border-red-200 text-red-600 rounded-lg text-sm flex items-start space-x-2">
                 <span className="font-medium">{error}</span>
@@ -284,7 +364,7 @@ const CheckoutModal: React.FC<CheckoutModalProps> = ({ isOpen, onClose, product 
 
             <button
               onClick={handleCheckout}
-              disabled={isCheckingOut}
+              disabled={isCheckingOut || effectiveQty <= 0}
               className="w-full mt-8 bg-emerald-600 text-white py-4 px-6 rounded-lg hover:bg-emerald-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors font-medium flex items-center justify-center space-x-2"
             >
               {isCheckingOut ? (

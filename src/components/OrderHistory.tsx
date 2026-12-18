@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { X, Package, Calendar, MapPin, Eye, Truck, CheckCircle, Clock } from 'lucide-react';
+import { X, Package, Truck, CheckCircle, Clock, LogIn } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { db, Order, OrderItem, updateOrderStatus } from '../lib/firebase';
 import { collection, query, where, getDocs, doc, getDoc, deleteDoc } from 'firebase/firestore';
@@ -8,9 +8,10 @@ interface OrderHistoryProps {
   isOpen: boolean;
   onClose?: () => void;
   isModal?: boolean;
+  onSignIn?: () => void;
 }
 
-const OrderHistory: React.FC<OrderHistoryProps> = ({ isOpen, onClose, isModal = true }) => {
+const OrderHistory: React.FC<OrderHistoryProps> = ({ isOpen, onClose, isModal = true, onSignIn }) => {
   const [orders, setOrders] = useState<Order[]>([]);
   const [loading, setLoading] = useState(true);
   const [selectedOrder, setSelectedOrder] = useState<Order | null>(null);
@@ -18,8 +19,12 @@ const OrderHistory: React.FC<OrderHistoryProps> = ({ isOpen, onClose, isModal = 
   const [updatingId, setUpdatingId] = useState<string | null>(null);
 
   useEffect(() => {
-    if (isOpen && user) {
+    if (!isOpen) return;
+    if (user) {
       fetchOrders();
+    } else {
+      setOrders([]);
+      setLoading(false);
     }
   }, [isOpen, user]);
 
@@ -173,7 +178,22 @@ const OrderHistory: React.FC<OrderHistoryProps> = ({ isOpen, onClose, isModal = 
 
       {/* Content */}
       <div className={`p-6 overflow-y-auto ${isModal ? 'max-h-[calc(90vh-120px)]' : ''}`}>
-          {loading ? (
+          {!user ? (
+            <div className="text-center py-12">
+              <LogIn className="h-14 w-14 text-emerald-600 mx-auto mb-4" />
+              <h3 className="text-xl font-semibold text-gray-900 mb-2">Login Required</h3>
+              <p className="text-gray-600 mb-6">Please sign in first to view your order history.</p>
+              {onSignIn && (
+                <button
+                  onClick={onSignIn}
+                  className="bg-emerald-600 text-white px-6 py-2.5 rounded-lg hover:bg-emerald-700 transition-colors font-medium inline-flex items-center space-x-2"
+                >
+                  <LogIn className="h-4 w-4" />
+                  <span>Sign In</span>
+                </button>
+              )}
+            </div>
+          ) : loading ? (
             <div className="flex items-center justify-center py-12">
               <div className="w-8 h-8 border-2 border-emerald-600 border-t-transparent rounded-full animate-spin"></div>
             </div>
@@ -241,16 +261,18 @@ const OrderHistory: React.FC<OrderHistoryProps> = ({ isOpen, onClose, isModal = 
                     <div className="space-y-4">
                       {selectedOrder.order_items?.map((item) => (
                         <div key={item.id} className="flex items-center space-x-4 border-b border-gray-100 pb-4">
-                          {item.product && (
-                            <>
-                              <img src={item.product.image_url} alt={item.product.name} className="w-16 h-16 object-cover rounded-lg" />
-                              <div className="flex-1">
-                                <h5 className="font-semibold text-gray-900">{item.product.name}</h5>
-                                <p className="text-sm text-gray-500">Qty: {item.quantity}</p>
-                              </div>
-                              <span className="font-bold text-gray-900">₹{(item.price * item.quantity).toFixed(2)}</span>
-                            </>
+                          {item.product ? (
+                            <img src={item.product.image_url} alt={item.product.name} className="w-16 h-16 object-cover rounded-lg" />
+                          ) : (
+                            <div className="w-16 h-16 bg-gray-100 rounded-lg flex items-center justify-center">
+                              <Package className="h-6 w-6 text-gray-400" />
+                            </div>
                           )}
+                          <div className="flex-1">
+                            <h5 className="font-semibold text-gray-900">{item.product?.name || 'Product Unavailable'}</h5>
+                            <p className="text-sm text-gray-500">Qty: {item.quantity}</p>
+                          </div>
+                          <span className="font-bold text-gray-900">₹{(item.price * item.quantity).toFixed(2)}</span>
                         </div>
                       ))}
                     </div>

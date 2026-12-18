@@ -1,9 +1,10 @@
 import React, { useState, useEffect } from 'react';
-import { Package, ShoppingCart, Plus, Minus, Trash2, CheckCircle, AlertCircle } from 'lucide-react';
+import { Package, ShoppingCart, Plus, CheckCircle, AlertCircle } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
-import { getUserInventory, getUserShopListings, updateInventoryQuantity, createShopListing, removeShopListing, updateShopListing, getAllUserInventory, getAllShopListings, deleteInventoryItem } from '../lib/firebase';
+import { getUserInventory, getUserShopListings, updateInventoryQuantity, createShopListing, removeShopListing, updateShopListing, updateProduct, getAllUserInventory, getAllShopListings, deleteInventoryItem } from '../lib/firebase';
 import AddItemModal from './AddItemModal';
 import ManageItemModal from './ManageItemModal';
+import LoginPromptModal from './LoginPromptModal';
 
 
 interface InventoryProps {
@@ -18,6 +19,7 @@ const Inventory: React.FC<InventoryProps> = ({ onNavigate }) => {
   const [message, setMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [isAddItemModalOpen, setIsAddItemModalOpen] = useState(false);
   const [selectedItem, setSelectedItem] = useState<any>(null);
+  const [loginPromptAction, setLoginPromptAction] = useState<string | null>(null);
 
   useEffect(() => {
     loadData();
@@ -88,6 +90,7 @@ const Inventory: React.FC<InventoryProps> = ({ onNavigate }) => {
     try {
       const success = await createShopListing(targetUserId, product.id, quantity, price);
       if (success) {
+        await updateProduct(product.id, { price });
         await loadData();
         showMessage('success', `Item listed for sale!`);
       } else {
@@ -122,7 +125,10 @@ const Inventory: React.FC<InventoryProps> = ({ onNavigate }) => {
       if (listing) {
         await updateShopListing(targetUserId, productId, { quantity: newQuantity, price: newPrice });
       }
-      await updateInventoryQuantity(targetUserId, productId, newQuantity);
+      await Promise.all([
+        updateInventoryQuantity(targetUserId, productId, newQuantity),
+        updateProduct(productId, { price: newPrice }),
+      ]);
       
       await loadData();
       showMessage('success', 'Item updated successfully!');
@@ -175,7 +181,7 @@ const Inventory: React.FC<InventoryProps> = ({ onNavigate }) => {
           <button
             onClick={() => {
               if (!user) {
-                if (onNavigate) onNavigate('login');
+                setLoginPromptAction('add items to inventory');
                 return;
               }
               setIsAddItemModalOpen(true);
@@ -219,6 +225,10 @@ const Inventory: React.FC<InventoryProps> = ({ onNavigate }) => {
                     <div 
                       key={item.id} 
                       onClick={() => {
+                        if (!user) {
+                          setLoginPromptAction('manage inventory items');
+                          return;
+                        }
                         setSelectedItem(item);
                       }}
                       className="bg-white backdrop-blur-sm rounded-xl shadow-lg overflow-hidden border border-gray-200 cursor-pointer hover:border-emerald-500/50 transition-colors group relative"
@@ -249,7 +259,7 @@ const Inventory: React.FC<InventoryProps> = ({ onNavigate }) => {
                           onClick={(e) => {
                             e.stopPropagation();
                             if (!user) {
-                              if (onNavigate) onNavigate('login');
+                              setLoginPromptAction('manage inventory items');
                               return;
                             }
                             setSelectedItem(item);
@@ -290,6 +300,16 @@ const Inventory: React.FC<InventoryProps> = ({ onNavigate }) => {
           onUpdateListing={handleUpdateListing}
         />
         
+
+        <LoginPromptModal
+          isOpen={!!loginPromptAction}
+          onClose={() => setLoginPromptAction(null)}
+          onLogin={() => {
+            setLoginPromptAction(null);
+            onNavigate?.('login');
+          }}
+          actionDescription={loginPromptAction || undefined}
+        />
 
       </div>
     </div>

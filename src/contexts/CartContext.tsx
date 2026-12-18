@@ -1,5 +1,6 @@
-import React, { createContext, useContext, useReducer, useEffect } from 'react';
+import React, { createContext, useContext, useReducer, useEffect, useRef } from 'react';
 import { Product, CartItem, UserInventory, ShopListing } from '../lib/firebase';
+import { useAuth } from './AuthContext';
 
 interface SellingItem {
   product: Product;
@@ -23,6 +24,7 @@ interface CartContextType extends CartState {
   updateQuantity: (productId: string, quantity: number) => void;
   updateInventoryQuantity: (productId: string, quantity: number) => void;
   loadUserData: (inventory: UserInventory[], shopListings: ShopListing[]) => void;
+  syncCartWithListings: (listings: ShopListing[]) => void;
   getInventoryQuantity: (productId: string) => number;
   getShopQuantity: (productId: string) => number;
   clearCart: () => void;
@@ -36,32 +38,49 @@ type CartAction =
   | { type: 'UPDATE_QUANTITY'; payload: { productId: string; quantity: number } }
   | { type: 'UPDATE_INVENTORY_QUANTITY'; payload: { productId: string; quantity: number } }
   | { type: 'LOAD_USER_DATA'; payload: { inventory: UserInventory[]; shopListings: ShopListing[] } }
+  | { type: 'SYNC_LISTINGS'; payload: ShopListing[] }
   | { type: 'CLEAR_CART' }
   | { type: 'LOAD_CART'; payload: { items: CartItem[]; sellingItems: SellingItem[] } }
   | { type: 'CLEAR_USER_DATA' };
 
 const CartContext = createContext<CartContextType | undefined>(undefined);
 
+const computeTotals = (items: CartItem[]) => {
+  const total = items.reduce((sum, item) => sum + ((Number(item.product.price) || 0) * item.quantity), 0);
+  const itemCount = items.reduce((sum, item) => sum + item.quantity, 0);
+  return { total, itemCount };
+};
+
+const clampToStock = (quantity: number, stock?: number) => {
+  const safeQty = Math.max(1, quantity);
+  if (typeof stock === 'number' && stock > 0) {
+    return Math.min(safeQty, stock);
+  }
+  return safeQty;
+};
+
 const cartReducer = (state: CartState, action: CartAction): CartState => {
   switch (action.type) {
     case 'ADD_TO_CART': {
-      const existingItem = state.items.find(item => item.product.id === action.payload.product.id);
+      const { product, quantity } = action.payload;
+      const existingItem = state.items.find(item => item.product.id === product.id);
       
       let newItems: CartItem[];
       if (existingItem) {
         newItems = state.items.map(item =>
-          item.product.id === action.payload.product.id
-            ? { ...item, quantity: item.quantity + action.payload.quantity }
+          item.product.id === product.id
+            ? {
+                ...item,
+                product: { ...item.product, ...product },
+                quantity: clampToStock(item.quantity + quantity, product.stock),
+              }
             : item
         );
       } else {
-        newItems = [...state.items, { product: action.payload.product, quantity: action.payload.quantity }];
+        newItems = [...state.items, { product, quantity: clampToStock(quantity, product.stock) }];
       }
       
-      const total = newItems.reduce((sum, item) => sum + (item.product.price * item.quantity), 0);
-      const itemCount = newItems.reduce((sum, item) => sum + item.quantity, 0);
-      
-      return { ...state, items: newItems, total, itemCount };
+      return { ...state, items: newItems, ...computeTotals(newItems) };
     }
     
     case 'ADD_TO_SELLING': {
@@ -75,7 +94,6 @@ const cartReducer = (state: CartState, action: CartAction): CartState => {
             : item
         );
       } else {
-        // Mark product as for sale and add to selling items
         const productForSale = { ...action.payload.product, forSale: true };
         newSellingItems = [...state.sellingItems, { product: productForSale, quantity: action.payload.quantity }];
       }
@@ -94,11 +112,12 @@ const cartReducer = (state: CartState, action: CartAction): CartState => {
     }
     
     case 'LOAD_USER_DATA': {
-      // Convert inventory and shop listings to selling items format for compatibility
-      const sellingItems: SellingItem[] = action.payload.shopListings.map(listing => ({
-        product: listing.product!,
-        quantity: listing.quantity
-      }));
+      const sellingItems: SellingItem[] = action.payload.shopListings
+        .filter(listing => !!listing.product)
+        .map(listing => ({
+          product: listing.product!,
+          quantity: listing.quantity
+        }));
       
       return { 
         ...state, 
@@ -106,6 +125,48 @@ const cartReducer = (state: CartState, action: CartAction): CartState => {
         shopListings: action.payload.shopListings,
         sellingItems
       };
+    }
+
+    case 'SYNC_LISTINGS': {
+      if (state.items.length === 0 || action.payload.length === 0) return state;
+
+      let changed = false;
+      const newItems = state.items.map(item => {
+        const match = action.payload.find(l =>
+          (item.product.listing_id && l.id === item.product.listing_id) ||
+          l.product_id === item.product.id
+        );
+        if (!match) return item;
+
+        const updatedPrice = Number(match.price) || 0;
+        const updatedStock = Number(match.quantity) || 0;
+        const clampedQty = updatedStock > 0 ? Math.min(item.quantity, updatedStock) : item.quantity;
+
+        if (
+          item.product.price !== updatedPrice ||
+          item.product.stock !== updatedStock ||
+          item.product.listing_id !== match.id ||
+          item.quantity !== clampedQty
+        ) {
+          changed = true;
+          return {
+            ...item,
+            quantity: clampedQty,
+            product: {
+              ...item.product,
+              price: updatedPrice,
+              stock: updatedStock,
+              listing_id: match.id,
+              seller_id: match.user_id,
+              seller_name: match.user_profiles?.username || item.product.seller_name,
+            },
+          };
+        }
+        return item;
+      });
+
+      if (!changed) return state;
+      return { ...state, items: newItems, ...computeTotals(newItems) };
     }
     
     case 'REMOVE_FROM_SELLING': {
@@ -115,23 +176,18 @@ const cartReducer = (state: CartState, action: CartAction): CartState => {
     
     case 'REMOVE_FROM_CART': {
       const newItems = state.items.filter(item => item.product.id !== action.payload);
-      const total = newItems.reduce((sum, item) => sum + (item.product.price * item.quantity), 0);
-      const itemCount = newItems.reduce((sum, item) => sum + item.quantity, 0);
-      
-      return { ...state, items: newItems, total, itemCount };
+      return { ...state, items: newItems, ...computeTotals(newItems) };
     }
     
     case 'UPDATE_QUANTITY': {
-      const newItems = state.items.map(item =>
-        item.product.id === action.payload.productId
-          ? { ...item, quantity: Math.max(0, action.payload.quantity) }
-          : item
-      ).filter(item => item.quantity > 0);
+      const newItems = state.items.map(item => {
+        if (item.product.id !== action.payload.productId) return item;
+        const requested = Math.max(0, action.payload.quantity);
+        if (requested === 0) return { ...item, quantity: 0 };
+        return { ...item, quantity: clampToStock(requested, item.product.stock) };
+      }).filter(item => item.quantity > 0);
       
-      const total = newItems.reduce((sum, item) => sum + (item.product.price * item.quantity), 0);
-      const itemCount = newItems.reduce((sum, item) => sum + item.quantity, 0);
-      
-      return { ...state, items: newItems, total, itemCount };
+      return { ...state, items: newItems, ...computeTotals(newItems) };
     }
     
     case 'CLEAR_CART':
@@ -141,14 +197,12 @@ const cartReducer = (state: CartState, action: CartAction): CartState => {
       return { ...state, inventory: [], shopListings: [], sellingItems: [] };
     
     case 'LOAD_CART': {
-      const total = action.payload.items.reduce((sum, item) => sum + (item.product.price * item.quantity), 0);
-      const itemCount = action.payload.items.reduce((sum, item) => sum + item.quantity, 0);
-      
+      const items = action.payload.items || [];
       return { 
-        items: action.payload.items, 
+        ...state,
+        items, 
         sellingItems: action.payload.sellingItems || [],
-        total, 
-        itemCount 
+        ...computeTotals(items)
       };
     }
     
@@ -158,6 +212,8 @@ const cartReducer = (state: CartState, action: CartAction): CartState => {
 };
 
 export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const { user } = useAuth();
+  const prevUserIdRef = useRef<string | null>(null);
   const [state, dispatch] = useReducer(cartReducer, {
     items: [],
     sellingItems: [],
@@ -167,42 +223,49 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
     itemCount: 0,
   });
 
-  // Load cart from localStorage on mount
+  // Load user-scoped cart on sign in and clear in-memory cart on sign out
   useEffect(() => {
-    // Only load cart if user wants to be remembered or is currently signed in
-    const rememberMe = localStorage.getItem('aztec-remember-me') === 'true';
-    if (!rememberMe) {
-      // Clear cart data for users who don't want to be remembered
-      localStorage.removeItem('aztec-cart');
-      localStorage.removeItem('aztec-selling');
+    const currentUserId = user?.id || null;
+    const prevUserId = prevUserIdRef.current;
+
+    if (!currentUserId) {
+      if (prevUserId) {
+        dispatch({ type: 'CLEAR_CART' });
+        dispatch({ type: 'CLEAR_USER_DATA' });
+      }
+      prevUserIdRef.current = null;
       return;
     }
-    
-    const savedCart = localStorage.getItem('aztec-cart');
-    const savedSelling = localStorage.getItem('aztec-selling');
-    if (savedCart) {
-      try {
-        const cartItems = JSON.parse(savedCart);
-        const sellingItems = savedSelling ? JSON.parse(savedSelling) : [];
-        dispatch({ type: 'LOAD_CART', payload: { items: cartItems, sellingItems } });
-      } catch (error) {
-        console.error('Error loading cart from localStorage:', error);
-        // Clear corrupted data
-        localStorage.removeItem('aztec-cart');
-        localStorage.removeItem('aztec-selling');
-      }
-    }
-  }, []);
 
-  // Save cart to localStorage whenever it changes
-  useEffect(() => {
-    // Only save cart if user wants to be remembered
-    const rememberMe = localStorage.getItem('aztec-remember-me') === 'true';
-    if (rememberMe) {
-      localStorage.setItem('aztec-cart', JSON.stringify(state.items));
-      localStorage.setItem('aztec-selling', JSON.stringify(state.sellingItems));
+    if (currentUserId !== prevUserId) {
+      const cartKey = `aztec-cart-${currentUserId}`;
+      const sellingKey = `aztec-selling-${currentUserId}`;
+      const savedCart = localStorage.getItem(cartKey) || localStorage.getItem('aztec-cart');
+      const savedSelling = localStorage.getItem(sellingKey) || localStorage.getItem('aztec-selling');
+
+      if (savedCart) {
+        try {
+          const cartItems = JSON.parse(savedCart);
+          const sellingItems = savedSelling ? JSON.parse(savedSelling) : [];
+          dispatch({ type: 'LOAD_CART', payload: { items: cartItems, sellingItems } });
+        } catch (error) {
+          console.error('Error loading cart from localStorage:', error);
+          localStorage.removeItem(cartKey);
+          localStorage.removeItem(sellingKey);
+        }
+      } else {
+        dispatch({ type: 'CLEAR_CART' });
+      }
+      prevUserIdRef.current = currentUserId;
     }
-  }, [state.items, state.sellingItems]);
+  }, [user]);
+
+  // Save cart to localStorage for the active user whenever it changes
+  useEffect(() => {
+    if (!user?.id) return;
+    localStorage.setItem(`aztec-cart-${user.id}`, JSON.stringify(state.items));
+    localStorage.setItem(`aztec-selling-${user.id}`, JSON.stringify(state.sellingItems));
+  }, [state.items, state.sellingItems, user?.id]);
 
   const addToCart = (product: Product, quantity = 1) => {
     dispatch({ type: 'ADD_TO_CART', payload: { product, quantity } });
@@ -236,6 +299,10 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
     dispatch({ type: 'LOAD_USER_DATA', payload: { inventory, shopListings } });
   };
 
+  const syncCartWithListings = (listings: ShopListing[]) => {
+    dispatch({ type: 'SYNC_LISTINGS', payload: listings });
+  };
+
   const getInventoryQuantity = (productId: string): number => {
     const inventoryItem = state.inventory.find(item => item.product_id === productId);
     return inventoryItem ? inventoryItem.quantity : 0;
@@ -245,6 +312,7 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const shopItem = state.shopListings.find(item => item.product_id === productId);
     return shopItem ? shopItem.quantity : 0;
   };
+
   const value = {
     ...state,
     addToCart,
@@ -254,6 +322,7 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
     updateQuantity,
     updateInventoryQuantity,
     loadUserData,
+    syncCartWithListings,
     getInventoryQuantity,
     getShopQuantity,
     clearCart,

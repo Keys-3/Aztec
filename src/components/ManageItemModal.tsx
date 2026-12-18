@@ -1,7 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { X, Save, Trash2, ArrowRight } from 'lucide-react';
 import { updateProduct } from '../lib/firebase';
-import { useAuth } from '../contexts/AuthContext';
 
 interface ManageItemModalProps {
   isOpen: boolean;
@@ -18,7 +17,6 @@ const ManageItemModal: React.FC<ManageItemModalProps> = ({
   isOpen, onClose, item, onSuccess,
   onDeleteInventoryItem, onRemoveFromSale, onListForSale, onUpdateListing
 }) => {
-  const { user } = useAuth();
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [formData, setFormData] = useState({
@@ -76,9 +74,18 @@ const ManageItemModal: React.FC<ManageItemModalProps> = ({
   const handleList = async () => {
     if (item.isListed) {
         await onRemoveFromSale(item.product.id, item.user_id);
-    } else {
-        await onListForSale(item.product, listQuantity, listPrice, item.user_id);
+        onClose();
+        return;
     }
+
+    const qty = typeof listQuantity === 'number' ? listQuantity : 0;
+    const price = typeof listPrice === 'number' ? listPrice : 0;
+    if (qty <= 0 || price <= 0) {
+        setError('Please enter a valid quantity and price greater than ₹0 before listing on the marketplace.');
+        return;
+    }
+
+    await onListForSale(item.product, qty, price, item.user_id);
     onClose();
   };
 

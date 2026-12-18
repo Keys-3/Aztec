@@ -10,7 +10,6 @@ import {
   setDoc, 
   updateDoc, 
   deleteDoc, 
-  orderBy,
   getDoc
 } from "firebase/firestore";
 
@@ -56,6 +55,9 @@ export type Product = {
   created_at: string;
   updated_at: string;
   forSale?: boolean;
+  listing_id?: string;
+  seller_id?: string;
+  seller_name?: string;
 };
 
 export type CartItem = {
@@ -122,13 +124,33 @@ export type ShopListing = {
   user_profiles?: { username: string };
 };
 
-// Helper to fetch a product by ID
+// Helper to fetch a product by ID safely
 const getProductById = async (productId: string): Promise<Product | null> => {
-  const productDoc = await getDoc(doc(db, 'products', productId));
-  if (productDoc.exists()) {
-    return { id: productDoc.id, ...productDoc.data() } as Product;
+  if (!productId) return null;
+  try {
+    const productDoc = await getDoc(doc(db, 'products', productId));
+    if (productDoc.exists()) {
+      return { id: productDoc.id, ...productDoc.data() } as Product;
+    }
+    return null;
+  } catch (error) {
+    console.warn(`Could not fetch product ${productId}:`, error);
+    return null;
   }
-  return null;
+};
+
+// Helper to fetch a seller's display name safely (falls back when logged out or restricted)
+const getUsernameById = async (userId: string, fallback = 'Aztec Farmer'): Promise<string> => {
+  if (!userId) return fallback;
+  try {
+    const userDoc = await getDoc(doc(db, 'user_profiles', userId));
+    if (userDoc.exists()) {
+      return userDoc.data().username || fallback;
+    }
+  } catch {
+    // Public/unauthenticated sessions may not have permission to read user_profiles
+  }
+  return fallback;
 };
 
 // Inventory management functions
@@ -170,12 +192,7 @@ export const getAllUserInventory = async (): Promise<UserInventory[]> => {
     for (const d of querySnapshot.docs) {
       const data = d.data();
       const product = await getProductById(data.product_id);
-      
-      let username = 'Unknown';
-      const userDoc = await getDoc(doc(db, 'user_profiles', data.user_id));
-      if (userDoc.exists()) {
-        username = userDoc.data().username;
-      }
+      const username = await getUsernameById(data.user_id, 'Unknown');
 
       inventory.push({
         id: d.id,
@@ -327,19 +344,14 @@ export const getAllShopListings = async (): Promise<ShopListing[]> => {
       if (data.quantity <= 0) continue; // Client-side filter
 
       const product = await getProductById(data.product_id);
-      
-      let username = 'Unknown';
-      const userDoc = await getDoc(doc(db, 'user_profiles', data.user_id));
-      if (userDoc.exists()) {
-        username = userDoc.data().username;
-      }
+      const username = await getUsernameById(data.user_id, data.seller_name || 'Aztec Farmer');
 
       listings.push({
         id: d.id,
         user_id: data.user_id,
         product_id: data.product_id,
-        quantity: data.quantity,
-        price: data.price,
+        quantity: Number(data.quantity) || 0,
+        price: Number(data.price) || 0,
         status: data.status,
         created_at: data.created_at,
         updated_at: data.updated_at,
@@ -358,6 +370,7 @@ export const createShopListing = async (userId: string, productId: string, quant
   try {
     const listingId = `${userId}_${productId}`;
     const docRef = doc(db, 'shop_listings', listingId);
+    const sellerName = await getUsernameById(userId, '');
     
     const now = new Date().toISOString();
     await setDoc(docRef, {
@@ -365,6 +378,7 @@ export const createShopListing = async (userId: string, productId: string, quant
       product_id: productId,
       quantity,
       price,
+      ...(sellerName ? { seller_name: sellerName } : {}),
       status: 'active',
       updated_at: now
     }, { merge: true });
@@ -429,58 +443,81 @@ export const updateShopListingQuantity = async (userId: string, productId: strin
   }
 };
 
-export const processOrderQuantities = async (items: { product_id: string, quantity: number }[]): Promise<void> => {
-  try {
-    for (const item of items) {
-      // Find the active shop listing for this product
-      const q = query(
-        collection(db, 'shop_listings'),
-        where('product_id', '==', item.product_id),
-        where('status', '==', 'active')
-      );
-      const snapshot = await getDocs(q);
-      
-      if (!snapshot.empty) {
-        // Assume one active listing per product
-        const listingDoc = snapshot.docs[0];
-        const listingData = listingDoc.data();
-        const currentQty = listingData.quantity || 0;
-        const newQty = Math.max(0, currentQty - item.quantity);
-        
-        await updateDoc(listingDoc.ref, {
-          quantity: newQty,
-          updated_at: new Date().toISOString()
-        });
+export const processOrderQuantities = async (items: { product_id: string; quantity: number; listing_id?: string }[]): Promise<void> => {
+  for (const item of items) {
+    try {
+      let listingDoc = null;
 
-        // Sync user_inventory as well
+      if (item.listing_id) {
+        const directSnap = await getDoc(doc(db, 'shop_listings', item.listing_id));
+        if (directSnap.exists()) {
+          listingDoc = directSnap;
+        }
+      }
+
+      if (!listingDoc) {
+        const q = query(
+          collection(db, 'shop_listings'),
+          where('product_id', '==', item.product_id),
+          where('status', '==', 'active')
+        );
+        const snapshot = await getDocs(q);
+        if (!snapshot.empty) {
+          listingDoc = snapshot.docs[0];
+        }
+      }
+
+      if (listingDoc) {
+        const listingData = listingDoc.data();
+        const currentQty = Number(listingData.quantity) || 0;
+        const newQty = Math.max(0, currentQty - item.quantity);
+
+        try {
+          await updateDoc(listingDoc.ref, {
+            quantity: newQty,
+            updated_at: new Date().toISOString()
+          });
+        } catch (err) {
+          console.warn('Could not update shop listing quantity:', err);
+        }
+
+        // Sync seller's user_inventory when permitted
         const userId = listingData.user_id;
         if (userId) {
-          const invId = `${userId}_${item.product_id}`;
-          const invRef = doc(db, 'user_inventory', invId);
-          const invSnap = await getDoc(invRef);
-          if (invSnap.exists()) {
-             const currentInvQty = invSnap.data().quantity || 0;
-             await updateDoc(invRef, {
+          try {
+            const invId = `${userId}_${item.product_id}`;
+            const invRef = doc(db, 'user_inventory', invId);
+            const invSnap = await getDoc(invRef);
+            if (invSnap.exists()) {
+              const currentInvQty = Number(invSnap.data().quantity) || 0;
+              await updateDoc(invRef, {
                 quantity: Math.max(0, currentInvQty - item.quantity),
                 updated_at: new Date().toISOString()
-             });
+              });
+            }
+          } catch (err) {
+            console.warn('Could not sync seller inventory quantity:', err);
           }
         }
       }
 
-      // Also update the global product stock
-      const productRef = doc(db, 'products', item.product_id);
-      const productSnap = await getDoc(productRef);
-      if (productSnap.exists()) {
-        const currentStock = productSnap.data().stock || 0;
-        await updateDoc(productRef, {
-          stock: Math.max(0, currentStock - item.quantity),
-          updated_at: new Date().toISOString()
-        });
+      // Also update the global product stock when permitted
+      try {
+        const productRef = doc(db, 'products', item.product_id);
+        const productSnap = await getDoc(productRef);
+        if (productSnap.exists()) {
+          const currentStock = Number(productSnap.data().stock) || 0;
+          await updateDoc(productRef, {
+            stock: Math.max(0, currentStock - item.quantity),
+            updated_at: new Date().toISOString()
+          });
+        }
+      } catch (err) {
+        console.warn('Could not update product stock:', err);
       }
+    } catch (error) {
+      console.error('Error processing order quantities for item:', item.product_id, error);
     }
-  } catch (error) {
-    console.error('Error processing order quantities:', error);
   }
 };
 
@@ -496,43 +533,59 @@ export const restoreOrderQuantities = async (orderId: string): Promise<void> => 
       const quantityToRestore = itemData.quantity;
 
       // 2. Restore to shop_listings if it exists
-      const shopQ = query(collection(db, 'shop_listings'), where('product_id', '==', productId));
-      const shopSnapshot = await getDocs(shopQ);
-      
-      if (!shopSnapshot.empty) {
-        const listingDoc = shopSnapshot.docs[0];
-        const currentQty = listingDoc.data().quantity || 0;
-        await updateDoc(listingDoc.ref, {
-          quantity: currentQty + quantityToRestore,
-          status: 'active', // Reactivate if it was out of stock
-          updated_at: new Date().toISOString()
-        });
+      try {
+        const shopQ = query(collection(db, 'shop_listings'), where('product_id', '==', productId));
+        const shopSnapshot = await getDocs(shopQ);
         
-        // Also restore to user_inventory for the farmer who listed it
-        const listingUserId = listingDoc.data().user_id;
-        if (listingUserId) {
-          const inventoryId = `${listingUserId}_${productId}`;
-          const invRef = doc(db, 'user_inventory', inventoryId);
-          const invSnap = await getDoc(invRef);
-          if (invSnap.exists()) {
-             const currentInvQty = invSnap.data().quantity || 0;
-             await updateDoc(invRef, {
-                quantity: currentInvQty + quantityToRestore,
-                updated_at: new Date().toISOString()
-             });
+        if (!shopSnapshot.empty) {
+          const listingDoc = shopSnapshot.docs[0];
+          const currentQty = Number(listingDoc.data().quantity) || 0;
+          try {
+            await updateDoc(listingDoc.ref, {
+              quantity: currentQty + quantityToRestore,
+              status: 'active', // Reactivate if it was out of stock
+              updated_at: new Date().toISOString()
+            });
+          } catch (err) {
+            console.warn('Could not restore shop listing quantity:', err);
+          }
+          
+          // Also restore to user_inventory for the farmer who listed it when permitted
+          const listingUserId = listingDoc.data().user_id;
+          if (listingUserId) {
+            try {
+              const inventoryId = `${listingUserId}_${productId}`;
+              const invRef = doc(db, 'user_inventory', inventoryId);
+              const invSnap = await getDoc(invRef);
+              if (invSnap.exists()) {
+                const currentInvQty = Number(invSnap.data().quantity) || 0;
+                await updateDoc(invRef, {
+                  quantity: currentInvQty + quantityToRestore,
+                  updated_at: new Date().toISOString()
+                });
+              }
+            } catch (err) {
+              console.warn('Could not restore seller inventory quantity:', err);
+            }
           }
         }
+      } catch (err) {
+        console.warn('Could not query shop_listings for restore:', err);
       }
 
       // 3. Restore global product stock
-      const productRef = doc(db, 'products', productId);
-      const productSnap = await getDoc(productRef);
-      if (productSnap.exists()) {
-        const currentStock = productSnap.data().stock || 0;
-        await updateDoc(productRef, {
-          stock: currentStock + quantityToRestore,
-          updated_at: new Date().toISOString()
-        });
+      try {
+        const productRef = doc(db, 'products', productId);
+        const productSnap = await getDoc(productRef);
+        if (productSnap.exists()) {
+          const currentStock = Number(productSnap.data().stock) || 0;
+          await updateDoc(productRef, {
+            stock: currentStock + quantityToRestore,
+            updated_at: new Date().toISOString()
+          });
+        }
+      } catch (err) {
+        console.warn('Could not restore product stock:', err);
       }
     }
   } catch (error) {

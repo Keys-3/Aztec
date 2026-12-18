@@ -84,8 +84,9 @@ const AddItemModal: React.FC<AddItemModalProps> = ({ isOpen, onClose, onSuccess 
           category: 'leafy-greens',
           description: '',
           quality: 'Premium',
-          yield: 1,
-          price: 0,
+          unit: 'kg',
+          yield: '',
+          price: '',
         });
       }
     } catch (error) {

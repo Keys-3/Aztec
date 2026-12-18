@@ -1,8 +1,7 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import { useAuth } from './contexts/AuthContext';
 import { AuthProvider } from './contexts/AuthContext';
 import { CartProvider } from './contexts/CartContext';
-import { getUserInventory, getUserShopListings } from './lib/firebase';
 import Navigation from './components/Navigation';
 import HomePage from './components/HomePage';
 import Dashboard from './components/Dashboard';
@@ -15,11 +14,17 @@ import AuthPage from './components/AuthPage';
 
 const AppContent: React.FC = () => {
   const [currentPage, setCurrentPage] = useState('home');
+  const [redirectAfterLogin, setRedirectAfterLogin] = useState<string | null>(null);
   const { loading, user } = useAuth();
 
-  useEffect(() => {
-    // Redirections handled by individual components to show previews
-  }, [user, currentPage]);
+  const navigate = (page: string) => {
+    if (page === 'login' && currentPage !== 'login') {
+      setRedirectAfterLogin(currentPage === 'home' ? null : currentPage);
+    } else if (page !== 'login') {
+      setRedirectAfterLogin(null);
+    }
+    setCurrentPage(page);
+  };
 
 
   // Show loading screen while auth is initializing
@@ -40,19 +45,17 @@ const AppContent: React.FC = () => {
       case 'home':
         return <HomePage />;
       case 'login':
-        return <AuthPage onNavigate={setCurrentPage} />;
+        return <AuthPage onNavigate={navigate} redirectAfterLogin={redirectAfterLogin} />;
       case 'dashboard':
-        if (!user || (user.role === 'farmer' || user.role === 'admin')) return <Dashboard onNavigate={setCurrentPage} />;
+        if (!user || user.role === 'farmer' || user.role === 'admin') return <Dashboard onNavigate={navigate} />;
         return <HomePage />;
       case 'marketplace':
-        if (!user || (user.role === 'customer' || user.role === 'admin')) return <Marketplace onNavigate={setCurrentPage} />;
-        return <HomePage />;
+        return <Marketplace onNavigate={navigate} />;
       case 'inventory':
-        if (!user || (user.role === 'farmer' || user.role === 'admin')) return <Inventory onNavigate={setCurrentPage} />;
+        if (!user || user.role === 'farmer' || user.role === 'admin') return <Inventory onNavigate={navigate} />;
         return <HomePage />;
       case 'cart':
-        if (!user || (user.role === 'customer' || user.role === 'admin')) return <CartPage onNavigate={setCurrentPage} />;
-        return <HomePage />;
+        return <CartPage onNavigate={navigate} />;
       case 'contact':
         return <ContactPage />;
       default:
@@ -62,7 +65,7 @@ const AppContent: React.FC = () => {
 
   return (
     <div className="min-h-screen bg-gray-50">
-      <Navigation currentPage={currentPage} onPageChange={setCurrentPage} />
+      <Navigation currentPage={currentPage} onPageChange={navigate} />
       <main>
         {renderPage()}
       </main>

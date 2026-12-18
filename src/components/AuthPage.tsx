@@ -5,9 +5,10 @@ import { useAuth } from '../contexts/AuthContext';
 interface AuthPageProps {
   onNavigate: (page: string) => void;
   initialMode?: 'login' | 'signup';
+  redirectAfterLogin?: string | null;
 }
 
-const AuthPage: React.FC<AuthPageProps> = ({ onNavigate, initialMode = 'login' }) => {
+const AuthPage: React.FC<AuthPageProps> = ({ onNavigate, initialMode = 'login', redirectAfterLogin = null }) => {
   const [mode, setMode] = useState<'login' | 'signup'>(initialMode);
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -31,6 +32,19 @@ const AuthPage: React.FC<AuthPageProps> = ({ onNavigate, initialMode = 'login' }
     setRememberMe(false);
   };
 
+  const getPostAuthDestination = (role?: string) => {
+    if (redirectAfterLogin) {
+      if ((redirectAfterLogin === 'dashboard' || redirectAfterLogin === 'inventory') && role !== 'farmer' && role !== 'admin') {
+        return 'marketplace';
+      }
+      return redirectAfterLogin;
+    }
+    if (role === 'farmer' || role === 'admin') {
+      return 'dashboard';
+    }
+    return 'marketplace';
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setLoading(true);
@@ -44,11 +58,7 @@ const AuthPage: React.FC<AuthPageProps> = ({ onNavigate, initialMode = 'login' }
         } else {
           setMessage({ type: 'success', text: 'Login successful!' });
           setTimeout(() => {
-            if (user?.role === 'farmer' || user?.role === 'admin') {
-              onNavigate('dashboard');
-            } else {
-              onNavigate('marketplace');
-            }
+            onNavigate(getPostAuthDestination(user?.role));
           }, 1000);
         }
       } else {
@@ -58,11 +68,7 @@ const AuthPage: React.FC<AuthPageProps> = ({ onNavigate, initialMode = 'login' }
         } else {
           setMessage({ type: 'success', text: 'Account created successfully!' });
           setTimeout(() => {
-             if (formData.role === 'farmer' || formData.role === 'admin') {
-               onNavigate('dashboard');
-             } else {
-               onNavigate('marketplace');
-             }
+            onNavigate(getPostAuthDestination(user?.role || formData.role));
           }, 1000);
         }
       }
